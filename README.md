@@ -8,6 +8,7 @@ ScratchDeck keeps the last 30 seconds of the track in memory, like a record unde
 - **Left-drag** on the strip = your hand on the record. Drag left to pull it back, right to push it forward. Faster drags sound faster and higher. Holding still stops the sound.
 - **Hold the right mouse button** = cut (the crossfader). It never interrupts the left-hand scratch, so you can chirp and transform while you drag.
 - **Brake** (hold): the record slows down to a stop. **Spin Back** (hold): the record is thrown backwards and fades out.
+- **Wave button** (hold): auto-scratches back and forth in time with the beat for as long as you hold it. See *Auto scratch* below.
 - You can't push past "now" (the track hasn't played that part yet), so you pull back first, then push forward, just like on a turntable.
 
 ## Controls
@@ -23,10 +24,22 @@ ScratchDeck keeps the last 30 seconds of the track in memory, like a record unde
 | Output | Output level |
 | Resync | Jumps back in time with the track after "Keep playing" has left you behind (lit when you're behind) |
 
+## Auto scratch (the wave button)
+Hold the button with the wave on it and ScratchDeck scratches for you, locked to the song's beat grid. Let go and it stops (and follows *When You Let Go*). Grabbing the strip with the mouse takes over right away.
+
+| Control | What it does |
+|---|---|
+| Rate | One full back-and-forth per 1/1, 1/2, 1/4, 1/8, 1/16 or 1/32 note |
+| Shape | **Sine** (smooth, like a hand), **Triangle** (sharper), **Saw** (slow pull back, fast return) |
+| Auto Depth | How far each stroke pulls the record back, as a % of the strip width (so it also follows Sweep Length) |
+| Auto-Cut | **Off**, **Mute pull-back** (only the forward strokes are heard: a "forward scratch"), or **Mute push-forward** |
+
+The wave always pulls back from where you pressed it and returns, because the record can't go ahead of the track. The button is automatable (*Auto Scratch*).
+
 The top strip shows the last few seconds of the track. When you are behind the track, the shaded part shows by how much.
 
 ## Automation
-Every control is automatable: *Scratch Position*, *Hand On Record*, *Cut*, *Brake* and *Spin Back*. Arm the track's automation (Write/Latch), scratch, and the whole performance is recorded as envelopes you can fix and replay.
+Every control is automatable: *Scratch Position*, *Hand On Record*, *Cut*, *Brake*, *Spin Back* and *Auto Scratch*. Scratch Position only moves the record while *Hand On Record* is on. Straight automation lines move the record at a constant speed, which sounds robotic: curved point shapes (Bezier, slow start/end) sound more like a hand, or use the wave button. Arm the track's automation (Write/Latch), scratch, and the whole performance is recorded as envelopes you can fix and replay.
 
 ## Build
 GitHub Actions builds the Windows VST3 on every push: **Actions → latest run → ScratchDeck-VST3-Windows**. Copy `ScratchDeck.vst3` to `C:\Program Files\Common Files\VST3`. It is also published as the "latest" release for PluginUpdater.

@@ -7,13 +7,20 @@ namespace ParamIDs
 {
     static const juce::String platter = "platter", touch = "touch", cut = "cut", brake = "brake", spin = "spin",
         resync = "resync", sweep = "sweep", freeMs = "freeMs", release = "release", smooth = "smooth",
-        brakeTime = "brakeTime", spinTime = "spinTime", startTime = "startTime", cutMode = "cutMode", output = "output";
+        brakeTime = "brakeTime", spinTime = "spinTime", startTime = "startTime", cutMode = "cutMode", output = "output",
+        autoScratch = "autoScratch", autoRate = "autoRate", autoShape = "autoShape", autoDepth = "autoDepth", autoCut = "autoCut";
 }
 
 // Sweep choices: what one full width of the scratch strip covers
 static const juce::StringArray sweepNames { "1/16 beat", "1/8 beat", "1/4 beat", "1/2 beat", "1 beat", "2 beats", "1 bar", "Free" };
 static constexpr double sweepBeats[] = { 0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 0.0 };
 static constexpr int sweepFreeIndex = 7;
+
+// Auto scratch (the wave button): one full back-and-forth per note value, locked to the beat
+static const juce::StringArray autoRateNames { "1/1", "1/2", "1/4", "1/8", "1/16", "1/32" };
+static constexpr double autoRateBeats[] = { 4.0, 2.0, 1.0, 0.5, 0.25, 0.125 };
+static const juce::StringArray autoShapeNames { "Sine", "Triangle", "Saw" };
+static const juce::StringArray autoCutNames { "Off", "Mute pull-back", "Mute push-forward" };
 
 class ScratchDeckProcessor : public juce::AudioProcessor
 {
@@ -58,6 +65,9 @@ public:
     std::atomic<double> rangeSamples { 24000.0 };
     std::atomic<double> bpm { 120.0 };
     std::atomic<double> currentRate { 48000.0 };
+    std::atomic<bool> autoActive { false };   // the wave button is scratching right now
+    std::atomic<float> autoFrac { 0.0f };     // how far back it has pulled, as a fraction of the strip width
+    std::atomic<bool> autoMuted { false };
     int64_t bufferLength() const { return (int64_t) bufLen; }
 
     juce::AudioProcessorValueTreeState apvts;
@@ -76,7 +86,10 @@ private:
 
     // engine state
     double r = 0.0, vel = 1.0, t1 = 0.0, t2 = 0.0, anchorR = 0.0, anchorP = 0.5, pPrev = 0.5;
-    bool live = true, returning = false, prevTouch = false, prevSpin = false, prevBrake = false, prevResync = false;
+    enum Mode { modeNone, modeTouch, modeAuto, modeSpin, modeBrake };
+    int prevMode = modeNone;
+    bool live = true, returning = false, prevResync = false;
+    double autoPhase = 0.0, autoAnchor = 0.0, autoEnv = 0.0;
     float bufMix = 0.0f, cutGain = 1.0f, spinGain = 1.0f, outGain = 1.0f;
     float dcX[2] {}, dcY[2] {}, lp[2] {};
 
@@ -85,6 +98,8 @@ private:
     std::atomic<float>* pSweep = nullptr; std::atomic<float>* pFree = nullptr; std::atomic<float>* pRelease = nullptr;
     std::atomic<float>* pSmooth = nullptr; std::atomic<float>* pBrakeT = nullptr; std::atomic<float>* pSpinT = nullptr;
     std::atomic<float>* pStartT = nullptr; std::atomic<float>* pCutMode = nullptr; std::atomic<float>* pOut = nullptr;
+    std::atomic<float>* pAuto = nullptr; std::atomic<float>* pAutoRate = nullptr; std::atomic<float>* pAutoShape = nullptr;
+    std::atomic<float>* pAutoDepth = nullptr; std::atomic<float>* pAutoCut = nullptr;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ScratchDeckProcessor)
 };

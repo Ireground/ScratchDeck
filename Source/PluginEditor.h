@@ -57,6 +57,7 @@ public:
     void mouseExit (const juce::MouseEvent&) override { repaint(); }
     float uiScale = 1.0f;
     bool lit = false;
+    int waveIcon = -1;   // >= 0: draw this auto-scratch shape instead of plain text
 private:
     ScratchDeckProcessor& proc;
     juce::String id, label;
@@ -131,13 +132,15 @@ private:
 
     Overview overview;
     ScratchStrip strip;
-    Knob freeLen, smooth, brakeTime, spinTime, motor, output;
-    juce::ComboBox sweepBox, releaseBox, cutModeBox;
-    Caption sweepCap { "SWEEP LENGTH" }, releaseCap { "WHEN YOU LET GO" }, cutCap { "RIGHT BUTTON" };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> sweepAtt, releaseAtt, cutModeAtt;
-    HoldButton brakeBtn, spinBtn, resyncBtn;
+    Knob freeLen, smooth, brakeTime, spinTime, motor, autoDepth, output;
+    juce::ComboBox sweepBox, releaseBox, cutModeBox, autoRateBox, autoShapeBox, autoCutBox;
+    Caption sweepCap { "SWEEP LENGTH" }, releaseCap { "WHEN YOU LET GO" }, cutCap { "RIGHT BUTTON" },
+            autoRateCap { "RATE" }, autoShapeCap { "SHAPE" }, autoCutCap { "AUTO-CUT" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> sweepAtt, releaseAtt, cutModeAtt,
+        autoRateAtt, autoShapeAtt, autoCutAtt;
+    HoldButton brakeBtn, spinBtn, resyncBtn, autoBtn;
 
-    juce::Rectangle<int> headerArea, controlsArea;
+    juce::Rectangle<int> headerArea, controlsArea, autoArea;
     float sc = 1.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ScratchDeckEditor)

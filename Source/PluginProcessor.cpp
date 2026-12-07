@@ -44,6 +44,13 @@ AudioProcessorValueTreeState::ParameterLayout ScratchDeckProcessor::createLayout
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::output, 1 }, "Output",
                                                        NormalisableRange<float> (-24.0f, 12.0f, 0.1f), 0.0f,
                                                        AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return (v > 0 ? "+" : "") + String (v, 1) + " dB"; })));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::autoScratch, 1 }, "Auto Scratch", false));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::autoRate, 1 }, "Auto Rate", autoRateNames, 3));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::autoShape, 1 }, "Auto Shape", autoShapeNames, 0));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::autoDepth, 1 }, "Auto Depth",
+                                                       NormalisableRange<float> (0.0f, 100.0f, 0.1f), 50.0f,
+                                                       AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)) + " %"; })));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::autoCut, 1 }, "Auto Cut", autoCutNames, 0));
     return layout;
 }
 
@@ -67,6 +74,11 @@ ScratchDeckProcessor::ScratchDeckProcessor()
     pStartT  = apvts.getRawParameterValue (ParamIDs::startTime);
     pCutMode = apvts.getRawParameterValue (ParamIDs::cutMode);
     pOut     = apvts.getRawParameterValue (ParamIDs::output);
+    pAuto      = apvts.getRawParameterValue (ParamIDs::autoScratch);
+    pAutoRate  = apvts.getRawParameterValue (ParamIDs::autoRate);
+    pAutoShape = apvts.getRawParameterValue (ParamIDs::autoShape);
+    pAutoDepth = apvts.getRawParameterValue (ParamIDs::autoDepth);
+    pAutoCut   = apvts.getRawParameterValue (ParamIDs::autoCut);
 }
 
 bool ScratchDeckProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -93,7 +105,8 @@ void ScratchDeckProcessor::prepareToPlay (double sampleRate, int)
     r = t1 = t2 = anchorR = (double) (w - 3);
     vel = 1.0;
     live = true; returning = false;
-    prevTouch = prevSpin = prevBrake = prevResync = false;
+    prevMode = modeNone; prevResync = false;
+    autoPhase = 0.0; autoEnv = 0.0;
     bufMix = 0.0f; cutGain = 1.0f; spinGain = 1.0f;
     outGain = Decibels::decibelsToGain (pOut->load());
     pPrev = pPlatter->load();
@@ -130,9 +143,13 @@ void ScratchDeckProcessor::processBlock (AudioBuffer<float>& audio, MidiBuffer&)
 
     // ---- tempo and sweep length
     double tempo = 120.0;
+    std::optional<double> ppq;
     if (auto* ph = getPlayHead())
         if (auto pos = ph->getPosition())
+        {
             if (auto b = pos->getBpm()) tempo = jlimit (20.0, 400.0, *b);
+            if (pos->getIsPlaying()) if (auto q = pos->getPpqPosition()) ppq = *q;
+        }
     bpm = tempo;
     const int sweepIdx = jlimit (0, sweepNames.size() - 1, (int) pSweep->load());
     const double range = sweepIdx == sweepFreeIndex ? pFree->load() * 0.001 * fs
@@ -151,6 +168,7 @@ void ScratchDeckProcessor::processBlock (AudioBuffer<float>& audio, MidiBuffer&)
 
     const double smoothTau = jmax (0.0005, pSmooth->load() * 0.001 * 0.5);   // two poles share the time
     const double a = 1.0 - std::exp (-1.0 / (smoothTau * fs));
+    const double aAuto = 1.0 - std::exp (-1.0 / (0.0008 * fs));   // the wave is already smooth: barely filter it
     const double startT = pStartT->load();
     const double kMotor = startT < 0.001 ? 1.0 : 1.0 - std::exp (-1.0 / (startT / 3.0 * fs));
     const double brakeStep = 1.0 / (jmax (0.05f, pBrakeT->load()) * fs);
@@ -163,8 +181,23 @@ void ScratchDeckProcessor::processBlock (AudioBuffer<float>& audio, MidiBuffer&)
     const float targetOut = Decibels::decibelsToGain (pOut->load());
     const float outStep = (targetOut - outGain) / (float) n;
     const float dcR = (float) (1.0 - MathConstants<double>::twoPi * 5.0 / fs);
-    const bool handsOn = touch || spin || brake;
-    const float cutTarget = cutOpens ? ((handsOn && ! cut) ? 0.0f : 1.0f) : (cut ? 0.0f : 1.0f);
+    const bool autoOn = pAuto->load() > 0.5f;
+    const bool handsOn = touch || spin || brake || autoOn;
+    const float manualCut = cutOpens ? ((handsOn && ! cut) ? 0.0f : 1.0f) : (cut ? 0.0f : 1.0f);
+
+    // auto scratch: phase locked to the song position while the transport runs
+    const double autoBeats = autoRateBeats[jlimit (0, autoRateNames.size() - 1, (int) pAutoRate->load())];
+    const double phaseInc = tempo / 60.0 / fs / autoBeats;
+    if (ppq.has_value())
+    {
+        const double ph = *ppq / autoBeats;
+        autoPhase = ph - std::floor (ph);
+    }
+    const int autoShapeIdx = (int) pAutoShape->load();
+    const int autoCutMode = (int) pAutoCut->load();
+    const double autoDepthSamples = pAutoDepth->load() * 0.01 * range;
+    const double autoEnvStep = 1.0 / jmax (1.0, autoBeats * 60.0 / tempo * fs * 0.25);   // fades in over a quarter cycle
+    bool mutedNow = false;
 
     for (int i = 0; i < n; ++i)
     {
@@ -180,9 +213,13 @@ void ScratchDeckProcessor::processBlock (AudioBuffer<float>& audio, MidiBuffer&)
         const double rMin = (double) (w - bufLen + 4); // oldest
         const double p = pPrev + (pNow - pPrev) * (double) (i + 1) / (double) n;
 
-        if (touch)
+        const int mode = touch ? modeTouch : autoOn ? modeAuto : spin ? modeSpin : brake ? modeBrake : modeNone;
+        const bool entered = mode != prevMode;
+        float cutTarget = manualCut;
+
+        if (mode == modeTouch)
         {
-            if (! prevTouch)
+            if (entered)
             {
                 if (live || returning) r = rMax;
                 anchorR = r; anchorP = p; t1 = t2 = r;
@@ -195,9 +232,37 @@ void ScratchDeckProcessor::processBlock (AudioBuffer<float>& audio, MidiBuffer&)
             vel = nr - r;
             r = nr;
         }
-        else if (spin)
+        else if (mode == modeAuto)
         {
-            if (! prevSpin)
+            if (entered)
+            {
+                if (live || returning) r = rMax;
+                autoAnchor = r; t1 = t2 = r; autoEnv = 0.0;
+                if (! ppq.has_value()) autoPhase = 0.0;
+                live = false; returning = false;
+            }
+            autoEnv = jmin (1.0, autoEnv + autoEnvStep);
+            const double ph = autoPhase;
+            double shape, peak;
+            switch (autoShapeIdx)
+            {
+                case 1:  shape = 1.0 - std::abs (1.0 - 2.0 * ph); peak = 0.5; break;                  // triangle
+                case 2:  shape = ph < 0.85 ? ph / 0.85 : (1.0 - ph) / 0.15; peak = 0.85; break;       // saw: slow pull, fast return
+                default: shape = 0.5 - 0.5 * std::cos (MathConstants<double>::twoPi * ph); peak = 0.5; // sine
+            }
+            const bool pullingBack = ph < peak;
+            if ((autoCutMode == 1 && pullingBack) || (autoCutMode == 2 && ! pullingBack)) { cutTarget = 0.0f; mutedNow = true; }
+
+            const double target = jlimit (rMin, rMax, autoAnchor - autoEnv * autoDepthSamples * shape);
+            t1 += aAuto * (target - t1);
+            t2 += aAuto * (t1 - t2);
+            const double nr = jlimit (rMin, rMax, t2);
+            vel = nr - r;
+            r = nr;
+        }
+        else if (mode == modeSpin)
+        {
+            if (entered)
             {
                 if (live || returning) r = rMax;
                 vel = -kSpinStartSpeed;
@@ -208,9 +273,9 @@ void ScratchDeckProcessor::processBlock (AudioBuffer<float>& audio, MidiBuffer&)
             spinGain = jmax (0.0f, spinGain - spinStep);
             r = jlimit (rMin, rMax, r + vel);
         }
-        else if (brake)
+        else if (mode == modeBrake)
         {
-            if (! prevBrake)
+            if (entered)
             {
                 if (live || returning) { r = rMax; vel = 1.0; }
                 live = false; returning = false;
@@ -235,7 +300,9 @@ void ScratchDeckProcessor::processBlock (AudioBuffer<float>& audio, MidiBuffer&)
         }
 
         if (live) { r = rMax; vel = 1.0; }
-        if (! spin) spinGain = jmin (1.0f, spinGain + spinRecover);
+        autoPhase += phaseInc;
+        if (autoPhase >= 1.0) autoPhase -= 1.0;
+        if (mode != modeSpin) spinGain = jmin (1.0f, spinGain + spinRecover);
 
         const float mixTarget = (live || returning) ? 0.0f : 1.0f;
         bufMix = bufMix < mixTarget ? jmin (mixTarget, bufMix + mixStep) : jmax (mixTarget, bufMix - mixStep);
@@ -264,7 +331,7 @@ void ScratchDeckProcessor::processBlock (AudioBuffer<float>& audio, MidiBuffer&)
             audio.setSample (c, i, (dry * dryGain + y * wetGain) * g);
         }
 
-        prevTouch = touch; prevSpin = spin; prevBrake = brake;
+        prevMode = mode;
     }
 
     pPrev = pNow;
@@ -273,6 +340,9 @@ void ScratchDeckProcessor::processBlock (AudioBuffer<float>& audio, MidiBuffer&)
     readPos = r;
     speed = (float) vel;
     isLive = live;
+    autoActive = prevMode == modeAuto;
+    autoFrac = prevMode == modeAuto ? (float) ((r - autoAnchor) / jmax (1.0, range)) : 0.0f;
+    autoMuted = mutedNow;
 }
 
 void ScratchDeckProcessor::setParam (const String& id, float realValue)
@@ -300,7 +370,7 @@ void ScratchDeckProcessor::setStateInformation (const void* data, int sizeInByte
             editorHeight = (int) state.getProperty ("editorH", editorHeight);
             apvts.replaceState (state);
             // momentary controls never come back "pressed"
-            for (auto* id : { &ParamIDs::touch, &ParamIDs::cut, &ParamIDs::brake, &ParamIDs::spin, &ParamIDs::resync })
+            for (auto* id : { &ParamIDs::touch, &ParamIDs::cut, &ParamIDs::brake, &ParamIDs::spin, &ParamIDs::resync, &ParamIDs::autoScratch })
                 if (auto* p = apvts.getParameter (*id)) p->setValueNotifyingHost (0.0f);
         }
 }

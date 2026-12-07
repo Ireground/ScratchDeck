@@ -169,7 +169,31 @@ void HoldButton::paint (Graphics& g)
     g.drawRoundedRectangle (r, r.getHeight() * 0.5f, 1.2f);
     g.setColour (on ? Pal::badge : Pal::text);
     g.setFont (uiFont (13.0f * uiScale, true));
-    g.drawText (label, r, Justification::centred);
+    if (waveIcon < 0)
+    {
+        g.drawText (label, r, Justification::centred);
+        return;
+    }
+    // wave icon on the left, label on the right
+    auto icon = r.reduced (r.getHeight() * 0.5f, r.getHeight() * 0.22f).removeFromLeft (r.getHeight() * 1.6f);
+    Path wave;
+    const int steps = 64;
+    for (int i = 0; i <= steps; ++i)
+    {
+        const double ph = std::fmod ((double) i / steps * 2.0, 1.0);   // two cycles
+        double v;
+        switch (waveIcon)
+        {
+            case 1:  v = 1.0 - std::abs (1.0 - 2.0 * ph); break;
+            case 2:  v = ph < 0.85 ? ph / 0.85 : (1.0 - ph) / 0.15; break;
+            default: v = 0.5 - 0.5 * std::cos (MathConstants<double>::twoPi * ph);
+        }
+        const float x = icon.getX() + icon.getWidth() * (float) i / steps;
+        const float y = icon.getBottom() - icon.getHeight() * (float) v;
+        i == 0 ? wave.startNewSubPath (x, y) : wave.lineTo (x, y);
+    }
+    g.strokePath (wave, PathStrokeType (2.0f * uiScale, PathStrokeType::curved, PathStrokeType::rounded));
+    g.drawText (label, r.withTrimmedLeft (icon.getRight() - r.getX()).withTrimmedRight (r.getHeight() * 0.3f), Justification::centred);
 }
 
 //==============================================================================
@@ -319,7 +343,8 @@ void ScratchStrip::paint (Graphics& g)
     const double range = jmax (16.0, proc.rangeSamples.load());
     const double rp = proc.readPos.load();
     const float p = proc.getParam (ParamIDs::platter);
-    const float xp = s.getX() + p * s.getWidth();
+    const bool autoOn = proc.autoActive.load() && ! leftHeld;
+    const float xp = jlimit (s.getX(), s.getRight(), s.getX() + (p + (autoOn ? proc.autoFrac.load() : 0.0f)) * s.getWidth());
     const double pps = s.getWidth() / range;   // pixels per sample
     const float cy = s.getCentreY(), hh = s.getHeight() * 0.5f;
     const auto tOf = [&] (float x) { return rp + (double) (x - xp) / pps; };
@@ -362,7 +387,7 @@ void ScratchStrip::paint (Graphics& g)
     g.drawHorizontalLine ((int) cy, s.getX(), s.getRight());
 
     // play head (your hand)
-    const bool held = leftHeld || proc.getParam (ParamIDs::touch) > 0.5f;
+    const bool held = leftHeld || proc.getParam (ParamIDs::touch) > 0.5f || autoOn;
     if (held)
     {
         g.setColour (Pal::gold.withAlpha (0.12f));
@@ -377,7 +402,7 @@ void ScratchStrip::paint (Graphics& g)
     // cut indicator
     const bool handsOn = held || proc.getParam (ParamIDs::brake) > 0.5f || proc.getParam (ParamIDs::spin) > 0.5f;
     const bool cutOn = proc.getParam (ParamIDs::cut) > 0.5f;
-    const bool muted = proc.getParam (ParamIDs::cutMode) > 0.5f ? (handsOn && ! cutOn) : cutOn;
+    const bool muted = (proc.getParam (ParamIDs::cutMode) > 0.5f ? (handsOn && ! cutOn) : cutOn) || (autoOn && proc.autoMuted.load());
     if (muted)
     {
         g.setColour (Pal::red.withAlpha (0.13f));
@@ -400,7 +425,7 @@ void ScratchStrip::paint (Graphics& g)
         g.drawText (dir + String (std::abs (spd), 1) + "x", top, Justification::centredRight);
     }
     g.setColour (muted ? Pal::red : Pal::faint);
-    g.drawText (muted ? "CUT" : "SCRATCH STRIP", top, Justification::centredLeft);
+    g.drawText (muted ? "CUT" : (autoOn ? "AUTO SCRATCH" : "SCRATCH STRIP"), top, Justification::centredLeft);
 
     // bottom line: help
     auto bottom = Rectangle<float> (s.getX(), s.getBottom() + 8 * uiScale, s.getWidth(), b.getBottom() - s.getBottom() - 10 * uiScale);
@@ -415,27 +440,36 @@ ScratchDeckEditor::ScratchDeckEditor (ScratchDeckProcessor& p)
     : AudioProcessorEditor (p), proc (p), overview (p), strip (p),
       freeLen (p, ParamIDs::freeMs, "FREE LENGTH"), smooth (p, ParamIDs::smooth, "SMOOTHING"),
       brakeTime (p, ParamIDs::brakeTime, "BRAKE TIME"), spinTime (p, ParamIDs::spinTime, "SPIN TIME"),
-      motor (p, ParamIDs::startTime, "MOTOR START"), output (p, ParamIDs::output, "OUTPUT"),
+      motor (p, ParamIDs::startTime, "MOTOR START"), autoDepth (p, ParamIDs::autoDepth, "AUTO DEPTH"),
+      output (p, ParamIDs::output, "OUTPUT"),
       brakeBtn (p, ParamIDs::brake, "BRAKE", Pal::gold),
       spinBtn (p, ParamIDs::spin, "SPIN BACK", Pal::gold),
-      resyncBtn (p, ParamIDs::resync, "RESYNC", Pal::blue)
+      resyncBtn (p, ParamIDs::resync, "RESYNC", Pal::blue),
+      autoBtn (p, ParamIDs::autoScratch, "HOLD TO SCRATCH", Pal::gold)
 {
     setLookAndFeel (&look);
     addAndMakeVisible (overview);
     addAndMakeVisible (strip);
-    for (auto* k : { &freeLen, &smooth, &brakeTime, &spinTime, &motor, &output })
+    for (auto* k : { &freeLen, &smooth, &brakeTime, &spinTime, &motor, &autoDepth, &output })
         addAndMakeVisible (*k);
 
     sweepBox.addItemList (sweepNames, 1);
     releaseBox.addItemList ({ "Snap back to live", "Keep playing (vinyl)" }, 1);
     cutModeBox.addItemList ({ "Right-click mutes", "Right-click opens" }, 1);
-    for (auto* c : { &sweepBox, &releaseBox, &cutModeBox }) addAndMakeVisible (*c);
-    for (auto* c : { &sweepCap, &releaseCap, &cutCap }) addAndMakeVisible (*c);
+    autoRateBox.addItemList (autoRateNames, 1);
+    autoShapeBox.addItemList (autoShapeNames, 1);
+    autoCutBox.addItemList (autoCutNames, 1);
+    for (auto* c : { &sweepBox, &releaseBox, &cutModeBox, &autoRateBox, &autoShapeBox, &autoCutBox }) addAndMakeVisible (*c);
+    for (auto* c : { &sweepCap, &releaseCap, &cutCap, &autoRateCap, &autoShapeCap, &autoCutCap }) addAndMakeVisible (*c);
+    autoRateAtt  = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, ParamIDs::autoRate, autoRateBox);
+    autoShapeAtt = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, ParamIDs::autoShape, autoShapeBox);
+    autoCutAtt   = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, ParamIDs::autoCut, autoCutBox);
     sweepAtt   = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, ParamIDs::sweep, sweepBox);
     releaseAtt = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, ParamIDs::release, releaseBox);
     cutModeAtt = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, ParamIDs::cutMode, cutModeBox);
 
-    for (auto* b : { &brakeBtn, &spinBtn, &resyncBtn }) addAndMakeVisible (*b);
+    for (auto* b : { &brakeBtn, &spinBtn, &resyncBtn, &autoBtn }) addAndMakeVisible (*b);
+    autoBtn.waveIcon = (int) p.getParam (ParamIDs::autoShape);
 
     // read the remembered size first: setResizeLimits() triggers resized(), which stores the size
     const int savedW = jlimit (760, 2400, proc.editorWidth), savedH = jlimit (440, 1350, proc.editorHeight);
@@ -460,10 +494,14 @@ void ScratchDeckEditor::timerCallback()
     const bool free = (int) proc.getParam (ParamIDs::sweep) == sweepFreeIndex;
     if (freeLen.isEnabled() != free) freeLen.setEnabled (free);
 
+    const int shape = (int) proc.getParam (ParamIDs::autoShape);
+    if (autoBtn.waveIcon != shape) { autoBtn.waveIcon = shape; autoBtn.repaint(); }
+
     const bool lit[] = { proc.getParam (ParamIDs::brake) > 0.5f, proc.getParam (ParamIDs::spin) > 0.5f,
-                         ! proc.isLive.load() && proc.getParam (ParamIDs::release) > 0.5f };
-    HoldButton* btns[] = { &brakeBtn, &spinBtn, &resyncBtn };
-    for (int i = 0; i < 3; ++i)
+                         ! proc.isLive.load() && proc.getParam (ParamIDs::release) > 0.5f,
+                         proc.getParam (ParamIDs::autoScratch) > 0.5f };
+    HoldButton* btns[] = { &brakeBtn, &spinBtn, &resyncBtn, &autoBtn };
+    for (int i = 0; i < 4; ++i)
         if (btns[i]->lit != lit[i]) { btns[i]->lit = lit[i]; btns[i]->repaint(); }
 
     repaint (headerArea);
@@ -501,17 +539,34 @@ void ScratchDeckEditor::resized()
     look.uiScale = sc;
     strip.uiScale = sc;
     overview.uiScale = sc;
-    for (auto* c : { &sweepCap, &releaseCap, &cutCap }) c->uiScale = sc;
-    for (auto* b : { &brakeBtn, &spinBtn, &resyncBtn }) b->uiScale = sc;
+    for (auto* c : { &sweepCap, &releaseCap, &cutCap, &autoRateCap, &autoShapeCap, &autoCutCap }) c->uiScale = sc;
+    for (auto* b : { &brakeBtn, &spinBtn, &resyncBtn, &autoBtn }) b->uiScale = sc;
 
     auto r = getLocalBounds();
     headerArea = r.removeFromTop ((int) (46 * sc));
     r.reduce ((int) (14 * sc), (int) (10 * sc));
     controlsArea = r.removeFromBottom ((int) (140 * sc));
+    r.removeFromBottom ((int) (6 * sc));
+    autoArea = r.removeFromBottom ((int) (40 * sc));
     overview.setBounds (r.removeFromTop ((int) (82 * sc)));
     r.removeFromTop ((int) (10 * sc));
     r.removeFromBottom ((int) (10 * sc));
     strip.setBounds (r);
+
+    // auto-scratch row: wave button, then rate / shape / auto-cut menus with their captions on the left
+    {
+        auto a = autoArea;
+        autoBtn.setBounds (a.removeFromLeft ((int) (220 * sc)).reduced (0, (int) (4 * sc)));
+        a.removeFromLeft ((int) (16 * sc));
+        std::tuple<Caption*, ComboBox*, int> items[] = { { &autoRateCap, &autoRateBox, 70 }, { &autoShapeCap, &autoShapeBox, 110 },
+                                                         { &autoCutCap, &autoCutBox, 170 } };
+        for (auto [cap, box, w] : items)
+        {
+            cap->setBounds (a.removeFromLeft ((int) ((w == 170 ? 80 : 58) * sc)));
+            box->setBounds (a.removeFromLeft ((int) (w * sc)).reduced (0, (int) (7 * sc)));
+            a.removeFromLeft ((int) (14 * sc));
+        }
+    }
 
     auto c = controlsArea;
     // left: three menus
@@ -537,7 +592,7 @@ void ScratchDeckEditor::resized()
 
     // middle: knobs
     c.reduce ((int) (10 * sc), (int) (8 * sc));
-    const int kw = c.getWidth() / 6;
-    for (auto* k : { &freeLen, &smooth, &brakeTime, &spinTime, &motor, &output })
+    const int kw = c.getWidth() / 7;
+    for (auto* k : { &freeLen, &smooth, &brakeTime, &spinTime, &motor, &autoDepth, &output })
         k->setBounds (c.removeFromLeft (kw));
 }
