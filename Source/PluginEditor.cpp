@@ -126,7 +126,7 @@ void Knob::paint (Graphics& g)
 {
     const int labelH = jmax (14, getHeight() / 5);
     auto lab = getLocalBounds().removeFromBottom (labelH).toFloat();
-    const float fh = labelH * 0.62f;
+    const float fh = jmin (labelH * 0.62f, getWidth() / 9.0f);
     const bool active = slider.isMouseOverOrDragging() && isEnabled();
     g.setColour (active ? Pal::blue : (isEnabled() ? Pal::text : Pal::faint));
     g.setFont (uiFont (fh, true));

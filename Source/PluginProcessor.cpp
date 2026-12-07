@@ -87,6 +87,9 @@ void ScratchDeckProcessor::prepareToPlay (double sampleRate, int)
     // start the write counter one buffer in, so every index we use is positive
     w = bufLen;
     writeCount = w;
+    readPos = (double) (w - 3);
+    speed = 1.0f;
+    isLive = true;
     r = t1 = t2 = anchorR = (double) (w - 3);
     vel = 1.0;
     live = true; returning = false;
